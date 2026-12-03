@@ -50,7 +50,8 @@ import java.util.Map;
 /**
  * Full-screen kiosk WebView for the Home HQ wall tablet.
  * - Immersive mode hides the status + navigation bars (true 1280x800).
- * - Controls: hold two fingers still on the screen for 1.5s for launcher/settings/Wi-Fi/reload.
+ * - Controls: hold two fingers still on the screen for 1.5s for screen off/launcher/settings/Wi-Fi/reload.
+ *   Screen off blanks the panel until the next tap; also: --es screen off (or on).
  *   Optional single-tap Menu button: launch with --ez menu_button true (false removes it).
  * - Offline: a failed page load shows a native screen instead of WebView's error page (which
  *   prints the full URL, including any token in it). With no Wi-Fi it offers Wi-Fi settings.
@@ -95,6 +96,7 @@ public class MainActivity extends Activity {
   static final long PORTAL_GIVE_UP_MS = 10 * 60 * 1000;
   static final int PROBE_ONLINE = 0, PROBE_PORTAL = 1, PROBE_FAILED = 2;
   static final long TIME_NUDGE_MS = 60 * 1000;
+  static final long SCREEN_OFF_HINT_MS = 4000;
 
   private WebView web;
   private Button menuButton;
@@ -121,6 +123,11 @@ public class MainActivity extends Activity {
   private long lastTimeNudge = -TIME_NUDGE_MS;
   private LinearLayout portalBar;
   private TextView portalText;
+  // Manual "screen off": a black cover with the backlight at its minimum, until the next tap.
+  private FrameLayout screenOff;
+  private TextView screenOffHint;
+  private boolean screenIsOff;
+  private final Runnable hideScreenOffHint = () -> screenOffHint.setVisibility(View.GONE);
 
   private final Runnable retry = new Runnable() {
     @Override
@@ -172,11 +179,13 @@ public class MainActivity extends Activity {
       cancelPageTouches();
       new AlertDialog.Builder(MainActivity.this)
           .setTitle("Home HQ")
-          .setItems(new String[] {"Open launcher", "Android settings", "Wi-Fi settings", "Reload dashboard"},
+          .setItems(new String[] {"Turn screen off", "Open launcher", "Android settings", "Wi-Fi settings",
+                  "Reload dashboard"},
               (dialog, which) -> {
-                if (which == 0) openLauncher();
-                else if (which == 1) startActivity(new Intent(Settings.ACTION_SETTINGS));
-                else if (which == 2) openWifiSettings();
+                if (which == 0) turnScreenOff();
+                else if (which == 1) openLauncher();
+                else if (which == 2) startActivity(new Intent(Settings.ACTION_SETTINGS));
+                else if (which == 3) openWifiSettings();
                 else web.reload();
               })
           .setNegativeButton("Back to dashboard", null).show();
@@ -322,8 +331,10 @@ public class MainActivity extends Activity {
         dp(72), dp(48), Gravity.BOTTOM | Gravity.LEFT);
     menuPosition.setMargins(dp(12), dp(12), dp(12), dp(12));
     root.addView(menuButton, menuPosition);
+    root.addView(buildScreenOff()); // last, so it covers the Menu button too
     applyMenuButtonFlag(getIntent());
     setContentView(root);
+    applyScreenFlag(getIntent());
 
     String url = urlFrom(getIntent());
     load(url != null ? url : savedUrl());
@@ -374,6 +385,7 @@ public class MainActivity extends Activity {
     applyBootFlag(intent);
     applyMenuButtonFlag(intent);
     applyBootanimFlag(intent);
+    applyScreenFlag(intent);
     String url = urlFrom(intent);
     if (url != null) {
       closePortal();
@@ -518,6 +530,67 @@ public class MainActivity extends Activity {
     lp.topMargin = dp(16);
     offline.addView(signIn, lp);
     return offline;
+  }
+
+  /** The black cover shown by "Turn screen off". Touches never reach it: dispatchTouchEvent wakes first. */
+  private View buildScreenOff() {
+    screenOff = new FrameLayout(this);
+    screenOff.setBackgroundColor(Color.BLACK);
+    screenOff.setVisibility(View.GONE);
+    screenOff.setClickable(true);
+    screenOffHint = new TextView(this);
+    screenOffHint.setText("Screen off. Tap anywhere to turn it back on.");
+    screenOffHint.setTextColor(Color.rgb(110, 110, 110));
+    screenOffHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+    screenOffHint.setGravity(Gravity.CENTER);
+    screenOff.addView(screenOffHint, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    return screenOff;
+  }
+
+  /**
+   * Blanks the panel until the next tap, at any time of day. The display stays powered: a real sleep
+   * (power key) can't be woken by touch on these frames, and many have no power button, so it could
+   * leave the frame unreachable except over ADB. Instead this covers the page in black and asks for
+   * the lowest backlight this window may set. How dark that gets depends on the panel's minimum
+   * backlight. The dashboard keeps running underneath, so it is current when the screen comes back.
+   */
+  private void turnScreenOff() {
+    if (screenOff == null) return;
+    screenIsOff = true;
+    cancelExit();
+    cancelPageTouches();
+    screenOffHint.setVisibility(View.VISIBLE);
+    screenOff.setVisibility(View.VISIBLE);
+    handler.removeCallbacks(hideScreenOffHint);
+    handler.postDelayed(hideScreenOffHint, SCREEN_OFF_HINT_MS);
+    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF);
+    Log.i(TAG, "Screen off (manual)");
+  }
+
+  private void turnScreenOn() {
+    if (screenOff == null) return;
+    boolean wasOff = screenIsOff;
+    screenIsOff = false;
+    handler.removeCallbacks(hideScreenOffHint);
+    screenOff.setVisibility(View.GONE);
+    setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+    if (wasOff) Log.i(TAG, "Screen on");
+  }
+
+  private void setWindowBrightness(float value) {
+    WindowManager.LayoutParams lp = getWindow().getAttributes();
+    lp.screenBrightness = value;
+    getWindow().setAttributes(lp);
+  }
+
+  /** "--es screen off" or "--es screen on", for ADB or a scheduled job. Not saved. */
+  private void applyScreenFlag(Intent intent) {
+    if (intent == null || !intent.hasExtra("screen")) return;
+    String screen = intent.getStringExtra("screen");
+    if ("off".equalsIgnoreCase(screen)) turnScreenOff();
+    else if ("on".equalsIgnoreCase(screen)) turnScreenOn();
+    else Log.w(TAG, "Ignoring screen extra (use off or on)");
   }
 
   /** The strip above the Wi-Fi sign-in page. */
@@ -919,6 +992,11 @@ public class MainActivity extends Activity {
   /** Watches for the two-finger exit hold; all touches still go to the page (after a stale-touch reset). */
   @Override
   public boolean dispatchTouchEvent(MotionEvent e) {
+    if (screenIsOff) {
+      // The whole waking gesture is swallowed, so it can't press anything on the dashboard.
+      if (e.getActionMasked() == MotionEvent.ACTION_UP) turnScreenOn();
+      return true;
+    }
     switch (e.getActionMasked()) {
       case MotionEvent.ACTION_DOWN:
         // Android sends DOWN only when every earlier finger has lifted. If the page still holds a
@@ -1013,6 +1091,7 @@ public class MainActivity extends Activity {
 
   @Override
   public void onBackPressed() {
-    if (web.canGoBack()) web.goBack();
+    if (screenIsOff) turnScreenOn();
+    else if (web.canGoBack()) web.goBack();
   }
 }

@@ -4,6 +4,9 @@ Hold two fingers still on the dashboard for 1.5 seconds to open the native contr
 fingers at least an inch (about 2.5 cm) apart: on PF1007L frames the `gslX680` touchscreen reads
 closer fingers as one touch.
 
+- **Turn screen off** blanks the panel at any time of day until the next tap anywhere (or Back).
+  The waking tap is swallowed, so it can't press anything on the dashboard. See
+  [Manual screen off](#manual-screen-off).
 - **Open launcher** opens another installed Home app, such as Rootless Launcher.
   If none is available, it opens Android Settings.
 - **Android settings** opens the device's Settings app.
@@ -22,6 +25,25 @@ adb shell am start -n com.wesbos.homehq/.MainActivity --ez menu_button true
 It opens the same controls with one tap. The preference survives later launches; the button
 is hidden by default. Turn it off with the same command and `--ez menu_button false`.
 The two-finger gesture remains available in either mode.
+
+## Manual screen off
+
+**Turn screen off** covers the dashboard in black and sets this window's backlight to the lowest
+level Android allows. A grey hint shows for four seconds, then the screen is fully black. One tap
+anywhere, or Back, restores the dashboard and the normal brightness. The dashboard keeps running
+underneath, so it is up to date when the screen comes back. The state is not saved: a restart or
+reboot brings the screen back on.
+
+This is not Android sleep. On these frames a sleeping panel usually can't be woken by touch, and
+many have no power button, so a real sleep could leave the frame reachable only over ADB. How dark
+the screen gets depends on the panel's minimum backlight; on some panels a faint glow remains.
+
+The same thing works over ADB, or from a scheduled job on a computer on the frame's network:
+
+```sh
+adb shell am start -n com.wesbos.homehq/.MainActivity --es screen off
+adb shell am start -n com.wesbos.homehq/.MainActivity --es screen on
+```
 
 The button occupies 72×48 dp, with 12 dp margins at the bottom left, above both the page and
 the offline screen. Leave that area clear in your dashboard when enabling it. It needs no
